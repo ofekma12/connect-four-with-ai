@@ -1,85 +1,77 @@
-import socket
 import pickle
-import numpy as np
-import threading
+import select
+import socket
 
-# Assuming the game_logic and board (bd) modules are defined elsewhere.
-import game_logic
 import board as bd
 
-ROWS, COLUMNS = 6, 7
-EMPTY = 0
 
-def place_piece(board, player, column):
-    index = column - 1
-    for row in reversed(range(ROWS)):
-        if board[row][index] == EMPTY:
-            board[row][index] = player
-            return
+class ConnectFourServer:
+    """Hosts one game between two TCP clients.
 
-def create_board():
-    return np.zeros((ROWS, COLUMNS), dtype=np.int8)
+    Client -> server: one byte, the chosen column (1-7).
+    Server -> client: a 4-byte big-endian length, then a pickled dict with the
+    board, the player to move and the winner (None while the game is running,
+    0 for a draw).
+    """
 
-def send_data(clients, board, current_player):
-    for client in clients:
-        data = {'board': board, 'player': current_player}
-        data_bytes = pickle.dumps(data)
-        size_bytes = len(data_bytes).to_bytes(4, byteorder='big')
-        client[0].sendall(size_bytes)
-        client[0].sendall(data_bytes)
+    def __init__(self, host, port):
+        self.host = host
+        self.port = port
+        self.server_socket = None
+        self.board_array = None
+        self.clients = []
 
-def handle_client(conn, player, board, players_turn, next_turn_event, game_over_event, clients):
-    while not game_over_event.is_set():
-        next_turn_event.wait()  # Wait for their turn
-        next_turn_event.clear()  # Clear the event for the next cycle
+    def start(self):
+        self.server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.server_socket.bind((self.host, self.port))
+        self.server_socket.listen(2)
+        print(f"Server listening on {self.host}:{self.port}")
 
-        # It's this client's turn, so notify them and wait for their move
-        send_data([(conn, player)], board, player)
+        self.board_array = bd.create_board()
+        while len(self.clients) < 2:
+            conn, addr = self.server_socket.accept()
+            print(f"New connection from {addr}")
+            self.clients.append(conn)
 
         try:
-            column_bytes = conn.recv(1)
-            if not column_bytes:
-                raise ValueError("Disconnected")
-            column = int.from_bytes(column_bytes, byteorder='big') - 1
-            
-            if players_turn[0] == player and bd.is_valid_column(board, column+1):
-                place_piece(board, player, column+1)
-                send_data(clients, board, 3 - player)  # Send updated board to both players
-                if game_logic.winning_move(board, player):
-                    game_over_event.set()
-                players_turn[0] = 3 - player  # Switch turns
-            else:
-                send_data([(conn, player)], board, player)  # Send the same board state back to the player
-        except Exception as e:
-            print(f"Error: {e}")
-            game_over_event.set()
+            self.run_game()
+        except OSError as e:
+            print(f"Connection lost: {e}")
+        finally:
+            for conn in self.clients:
+                conn.close()
+            self.server_socket.close()
 
-        next_turn_event.set()  # Signal the next client's turn
+    def run_game(self):
+        # One loop owns both sockets, so messages can never interleave and a
+        # click made out of turn is dropped instead of being played later.
+        current_player = 1
+        self.broadcast(current_player)
+        while True:
+            readable, _, _ = select.select(self.clients, [], [])
+            for conn in readable:
+                player = self.clients.index(conn) + 1
+                data = conn.recv(1)
+                if not data:
+                    print(f"Player {player} disconnected")
+                    return
 
-def start_server(host, port):
-    server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    server_socket.bind((host, port))
-    server_socket.listen(2)
-    print(f"Server listening on {host}:{port}")
+                column = data[0]
+                if player != current_player or not 1 <= column <= bd.COLUMNS \
+                        or not bd.is_valid_column(self.board_array, column):
+                    continue
 
-    board = create_board()
-    players_turn = [1]  # Start with player 1
-    next_turn_event = threading.Event()
-    game_over_event = threading.Event()
-    clients = [None, None]  # Store clients in a list
+                bd.place_piece(self.board_array, player, column)
+                current_player = 3 - player
+                if bd.winning_move(self.board_array, player):
+                    self.broadcast(current_player, winner=player)
+                    return
+                if all(self.board_array[0] != bd.EMPTY):
+                    self.broadcast(current_player, winner=0)
+                    return
+                self.broadcast(current_player)
 
-    for player in range(1, 3):
-        conn, addr = server_socket.accept()
-        print(f"New connection from {addr}")
-        clients[player-1] = (conn, addr)
-        threading.Thread(target=handle_client, args=(conn, player, board, players_turn, next_turn_event, game_over_event, clients)).start()
-
-    next_turn_event.set()  # Start the game
-
-    game_over_event.wait()  # Wait for the game to be over
-    send_data(clients, board, -1)  # Notify clients the game is over
-    for client in clients:
-        client[0].close()
-
-if __name__ == '__main__':
-    start_server('192.168.68.103', 8888)
+    def broadcast(self, current_player, winner=None):
+        payload = pickle.dumps({'board': self.board_array, 'player': current_player, 'winner': winner})
+        for conn in self.clients:
+            conn.sendall(len(payload).to_bytes(4, byteorder='big') + payload)

@@ -1,212 +1,167 @@
+import tkinter as tk
 import numpy as np
-import pygame
 import sys
 import gui
 import board
-import game_logic
-import ai
+import minmax
 import math
 import random
 import time
 import MCTS
 from MCTS import Connect4State
-import json
-
+import csv
+import socket
+import pickle
+import threading
+import queue
+import os
+import user_management
+import game
 PLAYER = 1
+from server import ConnectFourServer
 AI = 2
 SQUARESIZE = 100
 empty_piece = 0
 ROWS = 6
 EMPTY = 0
 
-def place_piece(board, player, column):
-    index = column - 1
-    for row in reversed(range(ROWS)):
-        if board[row][index] == EMPTY:
-            board[row][index] = player
-            return
+# Set CONNECT4_HOST to the server machine's LAN address to play between two computers
+HOST = os.environ.get('CONNECT4_HOST', '127.0.0.1')
+PORT = int(os.environ.get('CONNECT4_PORT', '8888'))
 
-def draw_menu(screen):
-    screen.fill((0, 0, 0))
-    font = pygame.font.Font(None, 36)
-    text1 = font.render("Play against Minimax AI", True, (255, 255, 255))
-    text2 = font.render("Play against MCTS AI", True, (255, 255, 255))
-    text3 = font.render("AI vs AI", True, (255, 255, 255))
-    text4 = font.render("Quit", True, (255, 255, 255))
-
-    screen.blit(text1, (50, 100))
-    screen.blit(text2, (50, 150))
-    screen.blit(text3, (50, 200))
-    screen.blit(text4, (50, 250))
-
-    pygame.display.flip()
-
-def get_menu_choice():
-    while True:
-        for event in pygame.event.get():
-            if event.type == pygame.QUIT:
-                pygame.quit()
-                sys.exit()
-            if event.type == pygame.MOUSEBUTTONDOWN:
-                if event.pos[1] >= 100 and event.pos[1] < 140:
-                    return "minimax"
-                elif event.pos[1] >= 150 and event.pos[1] < 190:
-                    return "mcts"
-                elif event.pos[1] >= 200 and event.pos[1] < 240:
-                    return "ai_vs_ai"
-                elif event.pos[1] >= 250 and event.pos[1] < 290:
-                    return "quit"
-
-
-
-def play_game(board2, screen, ai_type):
-    # Load game data from file
-    game_states_dict = {}
+number_of_player=0
+def start_server_thread():
+    server = ConnectFourServer(HOST, PORT)
+    server_thread = threading.Thread(target=server.start)
+    server_thread.start()
+def play_online(gui,username):
+    client_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        with open(r"C:\Project Connect Four\projectcommuction\projectconnectfour1\game_states.json", "r") as file:
-            game_states_dict = json.load(file)
-    except FileNotFoundError:
-        pass
+        client_socket.connect((HOST, PORT))
+        number_of_player=4
+    except ConnectionRefusedError:
+        start_server_thread()
+        time.sleep(1)  # Wait for the server to start
+        client_socket.connect((HOST, PORT))
+        number_of_player=3
 
-    turn = 1
-    is_game_won = False
-    col = 0
-    total_moves = 0
-    minimax_times = []
-    gui.draw_board(screen, board2)
-
-    while not is_game_won:
-        total_moves += 1
-        if turn == PLAYER:
-            for event in pygame.event.get():
-                if event.type == pygame.QUIT:
-                    pygame.quit()
-                    sys.exit()
-
-                if event.type == pygame.MOUSEBUTTONDOWN:
-                    posx = event.pos[0]
-                    col = int(math.floor(posx / SQUARESIZE))
-                    col += 1
-                    place_piece(board2, PLAYER, col)
-                    gui.draw_board(screen, board2)
-                    is_game_won = game_logic.winning_move(board2, PLAYER)
-                    if is_game_won:
-                        gui.draw_board(screen, board2)
-                        time.sleep(5000)
-                        return
-                    else:
-                        turn = AI
-                        gui.draw_board(screen, board2)
-                        continue
-
-        elif turn == AI:
-            initial_time = time.time()
-            board_tuple = tuple(map(tuple, board2))
-            
-            if str(board_tuple) in game_states_dict:
-                best_move = game_states_dict[str(board_tuple)]
-                best_move-=1
-                print("here")
-            
-            else:
-                if ai_type == "minimax":
-                    best_move = ai.pick_best_move(board2, AI, game_states_dict)
-                    best_move-=1
-                elif ai_type == "mcts":
-                    best_move = MCTS.UCT(Connect4State(width=7, height=6, board=board2,playerJustMoved=1), itermax=5000, verbose=False)
-
-            place_piece(board2, AI, best_move+1)
-
-            is_game_won = game_logic.winning_move(board2, AI)
-            running_time = time.time() - initial_time
-            minimax_times.append(running_time)
-            if is_game_won:
-                gui.draw_board(screen, board2)
-                pygame.display.update()
-                time.sleep(5000)
-                return
-            else:
-                turn = PLAYER
-                gui.draw_board(screen, board2)
-                pygame.display.update()
-                time.sleep(1)
-                continue
-
-    if is_game_won:
         
-        running_time = sum(minimax_times) / len(minimax_times)
-        print("Thank you for playing!")
-        print("Average minimax running time: %.4f seconds" % running_time)
-        print("Total number of moves: %s" % total_moves)
 
-def play_ai_vs_ai(board2, screen):
-    # Load game data from file
-    game_states_dict = {}
-    try:
-        with open(r"C:\Project Connect Four\projectcommuction\projectconnectfour1\game_states.json", "r") as file:
-            game_states_dict = json.load(file)
-    except FileNotFoundError:
-        pass
+    receive_queue = queue.Queue()
 
-    turn = 1
-    is_game_won = False
-    total_moves = 0
-    minimax_times = []
-    mcts_times = []
+    def receive_data():
+        try:
+            while True:
+                size_bytes = client_socket.recv(4)
+                if not size_bytes:
+                    break
+                size = int.from_bytes(size_bytes, byteorder='big')
+                data_bytes = client_socket.recv(size)
+                data = pickle.loads(data_bytes)
+                receive_queue.put(data)
+                
+        except ConnectionResetError:
+            pass
+        finally:
+            client_socket.close()
 
-    while not is_game_won:
-        total_moves += 1
-        if turn == 1:
-            initial_time = time.time()
-            board_tuple = tuple(map(tuple, board2))
-            if str(board_tuple) in game_states_dict:
-                best_move = game_states_dict[str(board_tuple)]
+    def send_column(column):
+        try:
+            column_bytes = column.to_bytes(1, byteorder='big')
+            client_socket.sendall(column_bytes)
+        except OSError:
+            pass
+
+    def process_received_data():
+        while not receive_queue.empty():
+            data = receive_queue.get()
+            gui.update_board(data['board'])
+            if 'winner' in data:
+                if data['winner'] == 1:
+                    gui.show_game_over(3, play_again,number_of_player)
+                elif data['winner'] == 2:
+                    gui.show_game_over(4, play_again,number_of_player)
+                elif data['winner'] == 0:
+                    gui.show_game_over(0, play_again)
+            elif data['player'] == 0:
+                print("Waiting for opponent's move...")
             else:
-                best_move = ai.pick_best_move(board2, PLAYER, game_states_dict)
-            place_piece(board2, PLAYER, best_move)
-            running_time = time.time() - initial_time
-            minimax_times.append(running_time)
-            is_game_won = game_logic.winning_move(board2, PLAYER)
-            turn = 2
-        else:
-            initial_time = time.time()
-            best_move = MCTS.UCT(Connect4State(width=7, height=6, board=board2,playerJustMoved=PLAYER), itermax=1000, verbose=False)
-            place_piece(board2, AI, best_move+1)
-            running_time = time.time() - initial_time
-            mcts_times.append(running_time)
-            is_game_won = game_logic.winning_move(board2, AI)
-            turn = 1
+                print("Your turn!")
+        gui.master.after(100, process_received_data)
 
-        gui.draw_board(screen, board2)
-        pygame.display.update()
-        time.sleep(1)
+    receive_thread = threading.Thread(target=receive_data)
+    receive_thread.start()
+    process_received_data()
 
-    if is_game_won:
-        minimax_avg_time = sum(minimax_times) / len(minimax_times)
-        mcts_avg_time = sum(mcts_times) / len(mcts_times)
-        print("Game over!")
-        if turn == 2:
-            print("The winner is Minimax")
-        else:
-            print("The winner is MCTS")
+    while True:
+        move = gui.get_player_move()
+        if move is None:
+            break
+        send_column(move)
 
-        print("Average Minimax running time: %.4f seconds" % minimax_avg_time)
-        print("Average MCTS running time: %.4f seconds" % mcts_avg_time)
-        print("Total number of moves: %s" % total_moves)
-        time.sleep(40)
+    receive_thread.join()
 
 
+def play_again():
+    main()
 def main():
-    board2 = board.create_board()
-    screen = gui.init_pygame()
+    
+    global game_screen
+    users = user_management.load_users()
 
-    draw_menu(screen)
-    choice = get_menu_choice()
+    # Create the login screen
+    login_screen = tk.Tk()
+    login_screen.title("Connect Four - Login")
+    login_gui = gui.LoginGUI(login_screen, users)
+    login_screen.mainloop()
 
-    if choice == "minimax" or choice == "mcts":
-        play_game(board2, screen, choice)
-    elif choice == "ai_vs_ai":
-        play_ai_vs_ai(board2, screen)
+    username = login_gui.authenticate()
+
+    if username is None:
+        # Login was unsuccessful, exit the program
+        return
+
+    # Create the menu screen
+    menu_screen = tk.Tk()
+    menu_screen.title("Connect Four - Menu")
+    menu_gui = gui.MenuGUI(menu_screen, username, users)    
+    choice = menu_gui.get_choice()
+    users = user_management.load_users()
+    if choice == "online":
+        # Create the game board screen for online play
+        game_screen = tk.Toplevel()
+        game_screen.title("Connect Four - Online")
+        game_gui = gui.ConnectFourGUI(game_screen)
+        play_online(game_gui,username)
+        game_screen.mainloop()
+    else:
+        # Create the bot choice screen
+        bot_choice_screen = tk.Toplevel()
+        bot_choice_screen.title("Connect Four - Choose Bot")
+        game_gui = gui.ConnectFourGUI(None)
+        bot_choice = game_gui.get_bot_choice(bot_choice_screen)
+        bot_choice_screen.destroy()
+
+        # Create the difficulty choice screenf
+        difficulty_choice_screen = tk.Toplevel()
+        difficulty_choice_screen.title("Connect Four - Choose Difficulty")
+        difficulty_choice = game_gui.get_difficulty_choice(difficulty_choice_screen)
+        difficulty_choice_screen.destroy()
+
+        # Create the game board screen
+        game_screen = tk.Toplevel()
+        game_screen.title("Connect Four")
+        game_gui.set_master(game_screen)
+
+        board_array = board.create_board()
+        game_gui.board_array = board_array  # Add this line
+
+        # Start the game
+        game_instance = game.Game()
+        player_instance = user_management.Player(username, users[username]['password'], users[username]['wins'], users[username]['losses'], users[username]['rating'], users[username]['money'], users[username]['friends'])
+
+        game_instance.play(game_gui, bot_choice, difficulty_choice, player_instance.username, {player_instance.username: player_instance.__dict__})
+        game_screen.mainloop()
 
 if __name__ == "__main__":
-    main()
+    main() 

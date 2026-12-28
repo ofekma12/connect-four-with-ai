@@ -1,0 +1,4 @@
+users.csv
+encryption_key.key
+__pycache__/
+.venv/
